@@ -4880,7 +4880,7 @@ def api_admin_bulk_password_reset():
         if year:
             cursor_lib.execute("SELECT enrollment_no FROM students WHERE year = ?", (year,))
         else:
-            cursor_lib.execute("SELECT enrollment_no FROM students")
+            cursor_lib.execute("SELECT enrollment_no FROM students WHERE COALESCE(year, '') != 'Teacher'")
         
         students = cursor_lib.fetchall()
         conn_lib.close()

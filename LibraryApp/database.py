@@ -799,6 +799,35 @@ class Database:
         
     # No automatic sample data insertion (clean production build)
     
+    def add_teacher(self, teacher_id, name, email='', phone='', department=''):
+        """Add a teacher record (stored in students with year='Teacher' for FK/sync compatibility)."""
+        clean_id = (teacher_id or '').strip()
+        clean_name = (name or '').strip()
+        if not clean_id:
+            return False, "Teacher ID is required"
+        if not clean_name:
+            return False, "Teacher name is required"
+
+        clean_email = (email or '').strip()
+        clean_phone = (phone or '').strip()
+        clean_dept = (department or '').strip()
+
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute('''
+                INSERT INTO students (enrollment_no, name, email, phone, department, year)
+                VALUES (?, ?, ?, ?, ?, ?)
+            ''', (clean_id, clean_name, clean_email, clean_phone, clean_dept, 'Teacher'))
+            conn.commit()
+            return True, "Teacher added successfully"
+        except sqlite3.IntegrityError:
+            return False, "Teacher ID already exists"
+        except Exception as e:
+            return False, f"Error: {str(e)}"
+        finally:
+            conn.close()
+
     def add_student(self, enrollment_no, name, email='', phone='', department='', year=''):
         """Add a new student to the database"""
         # Validate required fields
@@ -1435,11 +1464,12 @@ class Database:
         finally:
             conn.close()
     
-    def get_borrowed_books(self):
+    def get_borrowed_books(self, include_teachers=True):
         """Get list of currently borrowed books"""
         conn = self.get_connection()
         cursor = conn.cursor()
-        cursor.execute('''
+        teacher_filter = "" if include_teachers else "AND COALESCE(s.year, '') != 'Teacher'"
+        cursor.execute(f'''
             SELECT br.enrollment_no, s.name, s.department, s.year,
                    COALESCE(
                        NULLIF(br.accession_no, ''),
@@ -1452,7 +1482,7 @@ class Database:
             FROM borrow_records br
             JOIN students s ON br.enrollment_no = s.enrollment_no
             JOIN books b ON br.book_id = b.book_id
-            WHERE br.status = 'borrowed'
+            WHERE br.status = 'borrowed' {teacher_filter}
             ORDER BY br.due_date
         ''')
         result = cursor.fetchall()

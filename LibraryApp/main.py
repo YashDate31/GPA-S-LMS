@@ -257,22 +257,22 @@ class LibraryApp:
                     "COUNT(DISTINCT b.book_id) as count FROM books b "
                     "LEFT JOIN borrow_records br ON b.book_id = br.book_id AND br.status = 'borrowed' "
                     "LEFT JOIN students s_f ON br.enrollment_no = s_f.enrollment_no "
-                    "WHERE (br.id IS NULL OR s_f.department = ?) "
+                    "WHERE (br.id IS NULL OR (s_f.department = ? AND COALESCE(s_f.year, '') != 'Teacher')) "
                     "GROUP BY status", (branch,))
             else:
                 cursor.execute("SELECT CASE WHEN br.status = 'borrowed' THEN 'Currently Issued' ELSE 'Available' END as status, COUNT(DISTINCT b.book_id) as count FROM books b LEFT JOIN borrow_records br ON b.book_id = br.book_id AND br.status = 'borrowed' GROUP BY status")
             data['borrow_status'] = cursor.fetchall()
 
-            # 2. Student Activity by Year (branch-filtered)
+            # 2. Student Activity by Year (branch-filtered, exclude teachers)
             if branch and branch != "All":
                 cursor.execute(
                     "SELECT s.year, COUNT(br.id) as borrow_count FROM students s "
                     "LEFT JOIN borrow_records br ON s.enrollment_no = br.enrollment_no AND br.borrow_date >= ? "
-                    "WHERE s.department = ? "
+                    "WHERE s.department = ? AND COALESCE(s.year, '') != 'Teacher' "
                     "GROUP BY s.year HAVING COUNT(br.id) > 0 ORDER BY borrow_count DESC",
                     (start_date, branch))
             else:
-                cursor.execute("SELECT s.year, COUNT(br.id) as borrow_count FROM students s LEFT JOIN borrow_records br ON s.enrollment_no = br.enrollment_no AND br.borrow_date >= ? GROUP BY s.year HAVING COUNT(br.id) > 0 ORDER BY borrow_count DESC", (start_date,))
+                cursor.execute("SELECT s.year, COUNT(br.id) as borrow_count FROM students s LEFT JOIN borrow_records br ON s.enrollment_no = br.enrollment_no AND br.borrow_date >= ? WHERE COALESCE(s.year, '') != 'Teacher' GROUP BY s.year HAVING COUNT(br.id) > 0 ORDER BY borrow_count DESC", (start_date,))
             data['student_activity'] = cursor.fetchall()
 
             # 3. Inventory & Overdue (branch-filtered overdue)
@@ -281,107 +281,141 @@ class LibraryApp:
             if branch and branch != "All":
                 cursor.execute(
                     "SELECT COUNT(*) FROM borrow_records br JOIN students s_br ON br.enrollment_no = s_br.enrollment_no "
-                    "WHERE br.status='borrowed' AND br.due_date < ? AND s_br.department = ?", (today, branch))
+                    "WHERE br.status='borrowed' AND br.due_date < ? AND s_br.department = ? AND COALESCE(s_br.year, '') != 'Teacher'", (today, branch))
             else:
                 cursor.execute("SELECT COUNT(*) FROM borrow_records WHERE status='borrowed' AND due_date < ?", (today,))
             overdue = cursor.fetchone()[0] or 0
             data['inventory'] = {'total_copies': total_copies, 'total_available': total_available, 'overdue': overdue}
 
-            # 4. Daily Trend (branch-filtered)
+            # 4. Daily Trend (branch-filtered, exclude teachers)
             if branch and branch != "All":
                 cursor.execute(
                     "SELECT br.borrow_date, COUNT(*) FROM borrow_records br "
                     "JOIN students s_br ON br.enrollment_no = s_br.enrollment_no "
-                    "WHERE br.borrow_date >= ? AND s_br.department = ? "
+                    "WHERE br.borrow_date >= ? AND s_br.department = ? AND COALESCE(s_br.year, '') != 'Teacher' "
                     "GROUP BY br.borrow_date ORDER BY br.borrow_date",
                     (start_date, branch))
             else:
-                cursor.execute("SELECT borrow_date, COUNT(*) FROM borrow_records WHERE borrow_date >= ? GROUP BY borrow_date ORDER BY borrow_date", (start_date,))
+                cursor.execute(
+                    "SELECT br.borrow_date, COUNT(*) FROM borrow_records br "
+                    "JOIN students s_br ON br.enrollment_no = s_br.enrollment_no "
+                    "WHERE br.borrow_date >= ? AND COALESCE(s_br.year, '') != 'Teacher' "
+                    "GROUP BY br.borrow_date ORDER BY br.borrow_date", (start_date,))
             data['daily_trend'] = cursor.fetchall()
 
-            # 5. Popular Books (branch-filtered)
+            # 5. Popular Books (branch-filtered, exclude teachers)
             if branch and branch != "All":
                 cursor.execute(
                     "SELECT b.title, COUNT(br.id) as borrow_count FROM books b "
                     "INNER JOIN borrow_records br ON b.book_id = br.book_id "
                     "JOIN students s_br ON br.enrollment_no = s_br.enrollment_no "
-                    "WHERE br.borrow_date >= ? AND s_br.department = ? "
+                    "WHERE br.borrow_date >= ? AND s_br.department = ? AND COALESCE(s_br.year, '') != 'Teacher' "
                     "GROUP BY b.book_id, b.title ORDER BY borrow_count DESC, b.title ASC LIMIT 10",
                     (start_date, branch))
             else:
-                cursor.execute("SELECT b.title, COUNT(br.id) as borrow_count FROM books b INNER JOIN borrow_records br ON b.book_id = br.book_id WHERE br.borrow_date >= ? GROUP BY b.book_id, b.title ORDER BY borrow_count DESC, b.title ASC LIMIT 10", (start_date,))
+                cursor.execute(
+                    "SELECT b.title, COUNT(br.id) as borrow_count FROM books b "
+                    "INNER JOIN borrow_records br ON b.book_id = br.book_id "
+                    "JOIN students s_br ON br.enrollment_no = s_br.enrollment_no "
+                    "WHERE br.borrow_date >= ? AND COALESCE(s_br.year, '') != 'Teacher' "
+                    "GROUP BY b.book_id, b.title ORDER BY borrow_count DESC, b.title ASC LIMIT 10", (start_date,))
             data['popular_books'] = cursor.fetchall()
 
-            # 6. Least Popular (branch-filtered)
+            # 6. Least Popular (branch-filtered, exclude teachers)
             if branch and branch != "All":
                 cursor.execute(
                     "SELECT b.title, COALESCE(COUNT(br.id), 0) as borrow_count FROM books b "
                     "LEFT JOIN borrow_records br ON b.book_id = br.book_id AND br.borrow_date >= ? "
                     "LEFT JOIN students s_br ON br.enrollment_no = s_br.enrollment_no "
-                    "WHERE (br.id IS NULL OR s_br.department = ?) "
+                    "WHERE (br.id IS NULL OR (s_br.department = ? AND COALESCE(s_br.year, '') != 'Teacher')) "
                     "GROUP BY b.book_id, b.title "
                     "HAVING COALESCE(COUNT(br.id), 0) = ("
                     "SELECT MIN(cnt) FROM ("
                     "SELECT COALESCE(COUNT(br2.id), 0) as cnt FROM books b2 "
                     "LEFT JOIN borrow_records br2 ON b2.book_id = br2.book_id AND br2.borrow_date >= ? "
                     "LEFT JOIN students s_br2 ON br2.enrollment_no = s_br2.enrollment_no "
-                    "WHERE (br2.id IS NULL OR s_br2.department = ?) "
+                    "WHERE (br2.id IS NULL OR (s_br2.department = ? AND COALESCE(s_br2.year, '') != 'Teacher')) "
                     "GROUP BY b2.book_id) t) ORDER BY b.title ASC LIMIT 10",
                     (start_date, branch, start_date, branch))
             else:
-                cursor.execute("SELECT b.title, COALESCE(COUNT(br.id), 0) as borrow_count FROM books b LEFT JOIN borrow_records br ON b.book_id = br.book_id AND br.borrow_date >= ? GROUP BY b.book_id, b.title HAVING COALESCE(COUNT(br.id), 0) = (SELECT MIN(cnt) FROM (SELECT COALESCE(COUNT(br2.id), 0) as cnt FROM books b2 LEFT JOIN borrow_records br2 ON b2.book_id = br2.book_id AND br2.borrow_date >= ? GROUP BY b2.book_id) t) ORDER BY b.title ASC LIMIT 10", (start_date, start_date))
+                cursor.execute(
+                    "SELECT b.title, COALESCE(COUNT(br.id), 0) as borrow_count FROM books b "
+                    "LEFT JOIN borrow_records br ON b.book_id = br.book_id AND br.borrow_date >= ? "
+                    "LEFT JOIN students s_br ON br.enrollment_no = s_br.enrollment_no "
+                    "WHERE (br.id IS NULL OR COALESCE(s_br.year, '') != 'Teacher') "
+                    "GROUP BY b.book_id, b.title "
+                    "HAVING COALESCE(COUNT(br.id), 0) = ("
+                    "SELECT MIN(cnt) FROM ("
+                    "SELECT COALESCE(COUNT(br2.id), 0) as cnt FROM books b2 "
+                    "LEFT JOIN borrow_records br2 ON b2.book_id = br2.book_id AND br2.borrow_date >= ? "
+                    "LEFT JOIN students s_br2 ON br2.enrollment_no = s_br2.enrollment_no "
+                    "WHERE (br2.id IS NULL OR COALESCE(s_br2.year, '') != 'Teacher') "
+                    "GROUP BY b2.book_id) t) ORDER BY b.title ASC LIMIT 10", (start_date, start_date))
             data['least_popular'] = cursor.fetchall()
             
-            # 7. Summary Stats (branch-filtered)
+            # 7. Summary Stats (branch-filtered, exclude teachers)
             if branch and branch != "All":
                 cursor.execute(
                     "SELECT COUNT(*) FROM borrow_records br JOIN students s_br ON br.enrollment_no = s_br.enrollment_no "
-                    "WHERE br.borrow_date >= ? AND s_br.department = ?", (start_date, branch))
+                    "WHERE br.borrow_date >= ? AND s_br.department = ? AND COALESCE(s_br.year, '') != 'Teacher'", (start_date, branch))
                 total_borrowings = cursor.fetchone()[0]
                 cursor.execute(
                     "SELECT COUNT(*) FROM borrow_records br JOIN students s_br ON br.enrollment_no = s_br.enrollment_no "
-                    "WHERE br.return_date >= ? AND br.return_date IS NOT NULL AND s_br.department = ?", (start_date, branch))
+                    "WHERE br.return_date >= ? AND br.return_date IS NOT NULL AND s_br.department = ? AND COALESCE(s_br.year, '') != 'Teacher'", (start_date, branch))
                 total_returns = cursor.fetchone()[0]
                 cursor.execute(
                     "SELECT COUNT(DISTINCT br.enrollment_no) FROM borrow_records br JOIN students s_br ON br.enrollment_no = s_br.enrollment_no "
-                    "WHERE br.borrow_date >= ? AND s_br.department = ?", (start_date, branch))
+                    "WHERE br.borrow_date >= ? AND s_br.department = ? AND COALESCE(s_br.year, '') != 'Teacher'", (start_date, branch))
                 active_students = cursor.fetchone()[0]
                 cursor.execute(
                     "SELECT br.return_date, br.due_date FROM borrow_records br "
                     "JOIN students s_br ON br.enrollment_no = s_br.enrollment_no "
-                    "WHERE br.return_date > br.due_date AND br.return_date IS NOT NULL AND br.return_date >= ? AND s_br.department = ?",
+                    "WHERE br.return_date > br.due_date AND br.return_date IS NOT NULL AND br.return_date >= ? AND s_br.department = ? AND COALESCE(s_br.year, '') != 'Teacher'",
                     (start_date, branch))
                 fines_data = cursor.fetchall()
+                summary_overdue = overdue
             else:
-                cursor.execute("SELECT COUNT(*) FROM borrow_records WHERE borrow_date >= ?", (start_date,))
+                cursor.execute(
+                    "SELECT COUNT(*) FROM borrow_records br JOIN students s_br ON br.enrollment_no = s_br.enrollment_no "
+                    "WHERE br.borrow_date >= ? AND COALESCE(s_br.year, '') != 'Teacher'", (start_date,))
                 total_borrowings = cursor.fetchone()[0]
-                cursor.execute("SELECT COUNT(*) FROM borrow_records WHERE return_date >= ? AND return_date IS NOT NULL", (start_date,))
+                cursor.execute(
+                    "SELECT COUNT(*) FROM borrow_records br JOIN students s_br ON br.enrollment_no = s_br.enrollment_no "
+                    "WHERE br.return_date >= ? AND br.return_date IS NOT NULL AND COALESCE(s_br.year, '') != 'Teacher'", (start_date,))
                 total_returns = cursor.fetchone()[0]
-                cursor.execute("SELECT COUNT(DISTINCT enrollment_no) FROM borrow_records WHERE borrow_date >= ?", (start_date,))
+                cursor.execute(
+                    "SELECT COUNT(DISTINCT br.enrollment_no) FROM borrow_records br JOIN students s_br ON br.enrollment_no = s_br.enrollment_no "
+                    "WHERE br.borrow_date >= ? AND COALESCE(s_br.year, '') != 'Teacher'", (start_date,))
                 active_students = cursor.fetchone()[0]
-                cursor.execute("SELECT return_date, due_date FROM borrow_records WHERE return_date > due_date AND return_date IS NOT NULL AND return_date >= ?", (start_date,))
+                cursor.execute(
+                    "SELECT br.return_date, br.due_date FROM borrow_records br JOIN students s_br ON br.enrollment_no = s_br.enrollment_no "
+                    "WHERE br.return_date > br.due_date AND br.return_date IS NOT NULL AND br.return_date >= ? AND COALESCE(s_br.year, '') != 'Teacher'", (start_date,))
                 fines_data = cursor.fetchall()
+                cursor.execute(
+                    "SELECT COUNT(*) FROM borrow_records br JOIN students s_br ON br.enrollment_no = s_br.enrollment_no "
+                    "WHERE br.status='borrowed' AND br.due_date < ? AND COALESCE(s_br.year, '') != 'Teacher'", (today,))
+                summary_overdue = cursor.fetchone()[0] or 0
             data['summary'] = {
                 'total_borrowings': total_borrowings,
                 'total_returns': total_returns,
-                'overdue_count': overdue,
+                'overdue_count': summary_overdue,
                 'active_students': active_students,
                 'fines_data': fines_data
             }
 
-            # 8. Branch-wise Borrowing Distribution (always fetch, regardless of branch filter)
+            # 8. Branch-wise Borrowing Distribution (always fetch, exclude teachers)
             cursor.execute(
                 "SELECT s.department, COUNT(br.id) as borrow_count FROM students s "
                 "JOIN borrow_records br ON s.enrollment_no = br.enrollment_no "
-                "WHERE br.borrow_date >= ? AND s.department IS NOT NULL AND s.department != '' "
+                "WHERE br.borrow_date >= ? AND s.department IS NOT NULL AND s.department != '' AND COALESCE(s.year, '') != 'Teacher' "
                 "GROUP BY s.department ORDER BY borrow_count DESC", (start_date,))
             data['branch_activity'] = cursor.fetchall()
 
-            # 9. Branch-wise Overdue Distribution (always fetch)
+            # 9. Branch-wise Overdue Distribution (always fetch, exclude teachers)
             cursor.execute(
                 "SELECT s.department, COUNT(br.id) as overdue_count FROM students s "
                 "JOIN borrow_records br ON s.enrollment_no = br.enrollment_no "
-                "WHERE br.status = 'borrowed' AND br.due_date < ? AND s.department IS NOT NULL AND s.department != '' "
+                "WHERE br.status = 'borrowed' AND br.due_date < ? AND s.department IS NOT NULL AND s.department != '' AND COALESCE(s.year, '') != 'Teacher' "
                 "GROUP BY s.department ORDER BY overdue_count DESC", (today,))
             data['branch_overdue'] = cursor.fetchall()
 
@@ -3568,7 +3602,7 @@ Government Polytechnic Awasari (Kh)"""
                         COALESCE(year, '') as year_val,
                         COALESCE(date_registered, '') as registration_date
                        FROM students
-                       WHERE 1=1"""
+                       WHERE COALESCE(year, '') != 'Teacher'"""
             params = []
             
             if year_filter and year_filter != "All":
@@ -5065,7 +5099,7 @@ Current Settings:
         # Clear current items immediately or wait? 
         # Better to wait until data is ready to avoid flicker, or show "Loading..."
         self.run_in_background_thread(
-            lambda: self.db.get_borrowed_books(),
+            lambda: self.db.get_borrowed_books(include_teachers=False),
             self._dashboard_borrowed_callback
         )
 
@@ -5211,8 +5245,8 @@ Current Settings:
             )
             overdue_books = cursor.fetchone()[0]
 
-            # Total students
-            cursor.execute("SELECT COUNT(*) FROM students")
+            # Total students (exclude teachers)
+            cursor.execute("SELECT COUNT(*) FROM students WHERE COALESCE(year, '') != 'Teacher'")
             total_students = cursor.fetchone()[0]
 
             return {
@@ -5309,6 +5343,20 @@ Current Settings:
             cursor='hand2'
         )
         add_student_btn.pack(side=tk.LEFT, padx=(0, 5))
+
+        add_teacher_btn = tk.Button(
+            buttons_frame,
+            text="➕ Add Teacher",
+            font=('Segoe UI', 10, 'bold'),
+            bg='#17a2b8',
+            fg='white',
+            relief='flat',
+            padx=15,
+            pady=8,
+            command=self.show_add_teacher_dialog,
+            cursor='hand2'
+        )
+        add_teacher_btn.pack(side=tk.LEFT, padx=5)
 
         import_students_btn = tk.Button(
             buttons_frame,
@@ -5659,6 +5707,7 @@ Current Settings:
         # after fetch makes the cached data independent of the connection lifetime.
         import time as _time
         _ac_cache = {'students': None, 'students_ts': 0, 'books': None, 'books_ts': 0}
+        self._tx_ac_cache = _ac_cache
         _AC_CACHE_TTL = 30  # seconds
 
         def _rows_to_dicts(rows):
@@ -5689,7 +5738,12 @@ Current Settings:
                 return []
         
         def format_student_display(student):
-            return f"{student['enrollment']} - {student['name']} ({student['year']}, {student['section']})"
+            enr = student.get('enrollment_no', student.get('enrollment', ''))
+            yr = str(student.get('year', '') or '').strip()
+            dept = str(student.get('department', student.get('section', '')) or '').strip()
+            if yr.lower() == 'teacher':
+                return f"{enr} - {student.get('name', '')} ({dept})" if dept else f"{enr} - {student.get('name', '')}"
+            return f"{enr} - {student.get('name', '')} ({yr}, {dept})"
         
         self.borrow_enrollment_entry = AutocompleteEntry(
             student_col,
@@ -5942,7 +5996,12 @@ Current Settings:
                 return []
         
         def format_return_student_display(student):
-            return f"{student['enrollment']} - {student['name']} ({student['year']}, {student['section']})"
+            enr = student.get('enrollment_no', student.get('enrollment', ''))
+            yr = str(student.get('year', '') or '').strip()
+            dept = str(student.get('department', student.get('section', '')) or '').strip()
+            if yr.lower() == 'teacher':
+                return f"{enr} - {student.get('name', '')} ({dept})" if dept else f"{enr} - {student.get('name', '')}"
+            return f"{enr} - {student.get('name', '')} ({yr}, {dept})"
         
         self.return_enrollment_entry = AutocompleteEntry(
             return_student_col,
@@ -6311,7 +6370,10 @@ Current Settings:
             details = "Error loading student data."
         elif student:
             # student tuple: (id, enrollment_no, name, email, phone, department, year, ...)
-            details = f"Name: {student[2]} | Branch: {student[5]} | Email: {student[3]} | Phone: {student[4]} | Year: {student[6]}"
+            if str(student[6] or '').strip().lower() == 'teacher':
+                details = f"Name: {student[2]} | Branch: {student[5]} | Email: {student[3]} | Phone: {student[4]}"
+            else:
+                details = f"Name: {student[2]} | Branch: {student[5]} | Email: {student[3]} | Phone: {student[4]} | Year: {student[6]}"
         else:
             details = "Student not found."
 
@@ -6396,8 +6458,9 @@ Current Settings:
     def show_edit_student_dialog(self, student):
         """Show dialog to edit student information"""
         # student tuple: (id, enrollment_no, name, email, phone, department, year, date_registered)
+        is_teacher = str(student[6] or '').strip().lower() == 'teacher'
         dialog = tk.Toplevel(self.root)
-        dialog.title("Edit Student")
+        dialog.title("Edit Teacher" if is_teacher else "Edit Student")
         dialog.geometry("500x550")
         dialog.configure(bg='white')
         dialog.transient(self.root)
@@ -6409,7 +6472,7 @@ Current Settings:
         # Title
         title_label = tk.Label(
             dialog,
-            text="✏️ Edit Student",
+            text="✏️ Edit Teacher" if is_teacher else "✏️ Edit Student",
             font=('Segoe UI', 16, 'bold'),
             bg='white',
             fg=self.colors['accent']
@@ -6422,12 +6485,12 @@ Current Settings:
         
         # Form fields
         fields = [
-            ("Enrollment No:", "enrollment", student[1], False),  # Read-only
+            ("Teacher ID:" if is_teacher else "Enrollment No:", "enrollment", student[1], False),  # Read-only
             ("Name:", "name", student[2], True),
             ("Email:", "email", student[3] or '', True),
             ("Phone:", "phone", student[4] or '', True),
-            ("Department:", "department", student[5] or 'Computer', False),  # Read-only
-            ("Year:", "year", student[6] or '1st', True)
+            ("Department:", "department", student[5] or 'Computer', is_teacher),
+            ("Year:", "year", student[6] or '1st', not is_teacher)
         ]
         
         entries = {}
@@ -7418,7 +7481,147 @@ Current Settings:
         
         # Focus on first field
         entries['enrollment'].focus()
-    
+
+    def show_add_teacher_dialog(self):
+        """Show add teacher dialog with manual unique Teacher ID."""
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Add New Teacher")
+        dialog.geometry("500x430")
+        dialog.configure(bg='white')
+        dialog.transient(self.root)
+        dialog.grab_set()
+
+        dialog.geometry("+%d+%d" % (self.root.winfo_rootx() + 100, self.root.winfo_rooty() + 100))
+
+        title_label = tk.Label(
+            dialog,
+            text="👨‍🏫 Add New Teacher",
+            font=('Segoe UI', 16, 'bold'),
+            bg='white',
+            fg=self.colors['accent']
+        )
+        title_label.pack(pady=(20, 25))
+
+        form_frame = tk.Frame(dialog, bg='white')
+        form_frame.pack(expand=True, padx=40)
+
+        fields = [
+            ("Teacher ID:", "teacher_id"),
+            ("Full Name:", "name"),
+            ("Email:", "email"),
+            ("Phone:", "phone"),
+        ]
+
+        entries = {}
+        for i, (label_text, field_name) in enumerate(fields):
+            label = tk.Label(
+                form_frame,
+                text=label_text,
+                font=('Segoe UI', 11, 'bold'),
+                bg='white',
+                fg=self.colors['accent']
+            )
+            label.grid(row=i, column=0, sticky='w', pady=(0, 15), padx=(0, 20))
+
+            entry = tk.Entry(
+                form_frame,
+                font=('Segoe UI', 11),
+                width=30,
+                relief='solid',
+                bd=2
+            )
+            entry.grid(row=i, column=1, pady=(0, 15))
+            entries[field_name] = entry
+
+        branch_label = tk.Label(
+            form_frame,
+            text="Department / Branch:",
+            font=('Segoe UI', 11, 'bold'),
+            bg='white',
+            fg=self.colors['accent']
+        )
+        branch_label.grid(row=len(fields), column=0, sticky='w', pady=(0, 15), padx=(0, 20))
+
+        branch_entry = ttk.Combobox(
+            form_frame,
+            values=[
+                "Computer Engineering",
+                "Information Technology",
+                "Civil Engineering",
+                "Electronics & Telecommunication",
+                "Mechanical Engineering",
+                "Automobile Engineering",
+                "Electrical Engineering",
+                "Science & Humanities",
+                "General"
+            ],
+            font=('Segoe UI', 11),
+            width=28,
+            state="readonly"
+        )
+        branch_entry.set("Computer Engineering")
+        branch_entry.grid(row=len(fields), column=1, pady=(0, 15))
+        entries['branch'] = branch_entry
+
+        btn_frame = tk.Frame(dialog, bg='white')
+        btn_frame.pack(pady=20)
+
+        def save_teacher():
+            teacher_id_val = entries['teacher_id'].get().strip()
+            name_val = entries['name'].get().strip()
+            if not teacher_id_val or not name_val:
+                messagebox.showerror("Error", "Teacher ID and Name are required!")
+                return
+
+            success, message = self.db.add_teacher(
+                teacher_id_val,
+                name_val,
+                entries['email'].get(),
+                entries['phone'].get(),
+                entries['branch'].get()
+            )
+
+            if success:
+                self._log_admin_activity(
+                    "Teacher Added",
+                    f"Added teacher: {name_val} (ID: {teacher_id_val}, Dept: {entries['branch'].get()})"
+                )
+                messagebox.showinfo("Success", message)
+                dialog.destroy()
+                self.refresh_students()
+            else:
+                messagebox.showerror("Error", message)
+
+        save_btn = tk.Button(
+            btn_frame,
+            text="💾 Save Teacher",
+            font=('Segoe UI', 12, 'bold'),
+            bg='#17a2b8',
+            fg='white',
+            relief='flat',
+            padx=20,
+            pady=10,
+            command=save_teacher,
+            cursor='hand2'
+        )
+        save_btn.pack(side=tk.LEFT, padx=(0, 10))
+
+        cancel_btn = tk.Button(
+            btn_frame,
+            text="❌ Cancel",
+            font=('Segoe UI', 12, 'bold'),
+            bg='#6c757d',
+            fg='white',
+            relief='flat',
+            padx=20,
+            pady=10,
+            command=dialog.destroy,
+            cursor='hand2'
+        )
+        cancel_btn.pack(side=tk.LEFT)
+
+        entries['teacher_id'].focus()
+
     def show_add_book_dialog(self):
         """Show add book dialog"""
         dialog = tk.Toplevel(self.root)
@@ -8682,6 +8885,8 @@ Current Settings:
     
     def refresh_students(self):
         """Refresh students list"""
+        if hasattr(self, '_tx_ac_cache'):
+            self._tx_ac_cache['students'] = None
         self.search_students()  # This will apply current filters
     
     def refresh_books(self):
@@ -9268,6 +9473,7 @@ Note: This is an automated email. Please find the attached formal overdue letter
                 FROM borrow_records br
                 JOIN students s ON br.enrollment_no = s.enrollment_no
                 JOIN books b ON br.book_id = b.book_id
+                WHERE COALESCE(s.year, '') != 'Teacher'
                 ORDER BY br.id DESC
                 LIMIT 20
             """)
@@ -9798,8 +10004,11 @@ Note: This is an automated email. Please find the attached formal overdue letter
                 # Branch filter
                 if branch_filter != "All" and branch_filter.lower() not in dept.lower():
                     continue
-                # Year filter
-                if year_filter != "All" and yr != year_filter:
+                # Year filter (exclude teachers from All Students export)
+                if year_filter == "All":
+                    if yr.lower() == 'teacher':
+                        continue
+                elif yr != year_filter:
                     continue
                 
                 filtered_students.append({
@@ -10028,7 +10237,7 @@ Note: This is an automated email. Please find the attached formal overdue letter
                 
                 conn = self.db.get_connection()
                 cur = conn.cursor()
-                cur.execute('SELECT enrollment_no, name, year FROM students')
+                cur.execute("SELECT enrollment_no, name, year FROM students WHERE COALESCE(year, '') != 'Teacher'")
                 rows = cur.fetchall()
                 c_12 = c_23 = c_3p = c_skip = 0
                 
@@ -16849,7 +17058,7 @@ Note: This is an automated email. Please find the attached formal overdue letter
             if db_year:
                 cursor.execute("SELECT COUNT(*) FROM students WHERE year = ?", (db_year,))
             else:
-                cursor.execute("SELECT COUNT(*) FROM students")
+                cursor.execute("SELECT COUNT(*) FROM students WHERE COALESCE(year, '') != 'Teacher'")
             
             count = cursor.fetchone()[0]
             conn.close()
@@ -17214,7 +17423,7 @@ Note: This is an automated email. Please find the attached formal overdue letter
                 
                 start_date = (datetime.now() - timedelta(days=days)).strftime('%Y-%m-%d')
                 
-                # Count students by activity level
+                # Count students by activity level (exclude teachers)
                 cursor.execute("""
                     SELECT 
                         s.year,
@@ -17222,6 +17431,7 @@ Note: This is an automated email. Please find the attached formal overdue letter
                     FROM students s
                     LEFT JOIN borrow_records br ON s.enrollment_no = br.enrollment_no 
                         AND br.borrow_date >= ?
+                    WHERE COALESCE(s.year, '') != 'Teacher'
                     GROUP BY s.year
                     HAVING COUNT(br.id) > 0
                     ORDER BY borrow_count DESC
@@ -17466,7 +17676,7 @@ Note: This is an automated email. Please find the attached formal overdue letter
                 cursor.execute(
                     "SELECT s.department, COUNT(br.id) as borrow_count FROM students s "
                     "JOIN borrow_records br ON s.enrollment_no = br.enrollment_no "
-                    "WHERE br.borrow_date >= ? AND s.department IS NOT NULL AND s.department != '' "
+                    "WHERE br.borrow_date >= ? AND s.department IS NOT NULL AND s.department != '' AND COALESCE(s.year, '') != 'Teacher' "
                     "GROUP BY s.department ORDER BY borrow_count DESC", (start_date,))
                 results = cursor.fetchall()
                 conn.close()
@@ -17566,7 +17776,7 @@ Note: This is an automated email. Please find the attached formal overdue letter
                 cursor.execute(
                     "SELECT s.department, COUNT(br.id) as overdue_count FROM students s "
                     "JOIN borrow_records br ON s.enrollment_no = br.enrollment_no "
-                    "WHERE br.status = 'borrowed' AND br.due_date < ? AND s.department IS NOT NULL AND s.department != '' "
+                    "WHERE br.status = 'borrowed' AND br.due_date < ? AND s.department IS NOT NULL AND s.department != '' AND COALESCE(s.year, '') != 'Teacher' "
                     "GROUP BY s.department ORDER BY overdue_count DESC", (today,))
                 results = cursor.fetchall()
                 conn.close()
@@ -17661,7 +17871,7 @@ Note: This is an automated email. Please find the attached formal overdue letter
         cur.execute(
             "SELECT s.enrollment_no, s.name, s.year, COUNT(br.id) as borrows "
             "FROM students s JOIN borrow_records br ON s.enrollment_no = br.enrollment_no "
-            "WHERE br.borrow_date >= ? AND s.department = ? "
+            "WHERE br.borrow_date >= ? AND s.department = ? AND COALESCE(s.year, '') != 'Teacher' "
             "GROUP BY s.enrollment_no, s.name, s.year ORDER BY borrows DESC",
             (start_date, branch))
         rows = cur.fetchall()
@@ -17678,7 +17888,7 @@ Note: This is an automated email. Please find the attached formal overdue letter
             "SELECT s.enrollment_no, s.name, s.year, b.title, br.borrow_date, br.due_date "
             "FROM students s JOIN borrow_records br ON s.enrollment_no = br.enrollment_no "
             "JOIN books b ON br.book_id = b.book_id "
-            "WHERE br.status = 'borrowed' AND br.due_date < ? AND s.department = ? "
+            "WHERE br.status = 'borrowed' AND br.due_date < ? AND s.department = ? AND COALESCE(s.year, '') != 'Teacher' "
             "ORDER BY br.due_date ASC",
             (today, branch))
         rows = cur.fetchall()
@@ -17700,12 +17910,13 @@ Note: This is an automated email. Please find the attached formal overdue letter
                 
                 cursor.execute("""
                     SELECT 
-                        borrow_date,
+                        br.borrow_date,
                         COUNT(*) as daily_count
-                    FROM borrow_records 
-                    WHERE borrow_date >= ?
-                    GROUP BY borrow_date
-                    ORDER BY borrow_date
+                    FROM borrow_records br
+                    JOIN students s ON br.enrollment_no = s.enrollment_no
+                    WHERE br.borrow_date >= ? AND COALESCE(s.year, '') != 'Teacher'
+                    GROUP BY br.borrow_date
+                    ORDER BY br.borrow_date
                 """, (start_date,))
                 
                 results = cursor.fetchall()
@@ -17777,7 +17988,8 @@ Note: This is an automated email. Please find the attached formal overdue letter
                         COUNT(br.id) as borrow_count
                     FROM books b
                     INNER JOIN borrow_records br ON b.book_id = br.book_id
-                    WHERE br.borrow_date >= ?
+                    JOIN students s ON br.enrollment_no = s.enrollment_no
+                    WHERE br.borrow_date >= ? AND COALESCE(s.year, '') != 'Teacher'
                     GROUP BY b.book_id, b.title
                     ORDER BY borrow_count DESC, b.title ASC
                     LIMIT 10
@@ -17852,12 +18064,16 @@ Note: This is an automated email. Please find the attached formal overdue letter
                         COALESCE(COUNT(br.id), 0) as borrow_count
                     FROM books b
                     LEFT JOIN borrow_records br ON b.book_id = br.book_id AND br.borrow_date >= ?
+                    LEFT JOIN students s ON br.enrollment_no = s.enrollment_no
+                    WHERE (br.id IS NULL OR COALESCE(s.year, '') != 'Teacher')
                     GROUP BY b.book_id, b.title
                     HAVING COALESCE(COUNT(br.id), 0) = (
                         SELECT MIN(cnt) FROM (
                             SELECT COALESCE(COUNT(br2.id), 0) as cnt
                             FROM books b2
                             LEFT JOIN borrow_records br2 ON b2.book_id = br2.book_id AND br2.borrow_date >= ?
+                            LEFT JOIN students s2 ON br2.enrollment_no = s2.enrollment_no
+                            WHERE (br2.id IS NULL OR COALESCE(s2.year, '') != 'Teacher')
                             GROUP BY b2.book_id
                         )
                     )
@@ -17994,7 +18210,7 @@ Note: This is an automated email. Please find the attached formal overdue letter
         base = (
             "SELECT br.enrollment_no, s.name, br.book_id, b.title, br.borrow_date, br.due_date "
             "FROM borrow_records br JOIN students s ON br.enrollment_no=s.enrollment_no "
-            "JOIN books b ON br.book_id=b.book_id WHERE br.status='borrowed'"
+            "JOIN books b ON br.book_id=b.book_id WHERE br.status='borrowed' AND COALESCE(s.year, '') != 'Teacher'"
         )
         params = []
         if en:
@@ -18047,7 +18263,7 @@ Note: This is an automated email. Please find the attached formal overdue letter
         q = (
             "SELECT br.borrow_date, br.enrollment_no, s.name, br.book_id, b.title FROM borrow_records br "
             "JOIN students s ON br.enrollment_no=s.enrollment_no JOIN books b ON br.book_id=b.book_id "
-            "WHERE br.borrow_date=?"
+            "WHERE br.borrow_date=? AND COALESCE(s.year, '') != 'Teacher'"
         )
         params = [date_str]
         if en:
@@ -18068,7 +18284,7 @@ Note: This is an automated email. Please find the attached formal overdue letter
         cur.execute(
             "SELECT br.enrollment_no, s.name, COUNT(br.id) as n FROM borrow_records br "
             "JOIN students s ON br.enrollment_no=s.enrollment_no JOIN books b ON br.book_id=b.book_id "
-            "WHERE b.title=? AND br.borrow_date>=? GROUP BY br.enrollment_no, s.name ORDER BY n DESC",
+            "WHERE b.title=? AND br.borrow_date>=? AND COALESCE(s.year, '') != 'Teacher' GROUP BY br.enrollment_no, s.name ORDER BY n DESC",
             (title, start_date)
         )
         rows = cur.fetchall()
@@ -18185,29 +18401,30 @@ Note: This is an automated email. Please find the attached formal overdue letter
                 
                 start_date = (datetime.now() - timedelta(days=days)).strftime('%Y-%m-%d')
                 
-                # Total borrowings in period
-                cursor.execute("SELECT COUNT(*) FROM borrow_records WHERE borrow_date >= ?", (start_date,))
+                # Total borrowings in period (exclude teachers)
+                cursor.execute("SELECT COUNT(*) FROM borrow_records br JOIN students s ON br.enrollment_no = s.enrollment_no WHERE br.borrow_date >= ? AND COALESCE(s.year, '') != 'Teacher'", (start_date,))
                 total_borrowings = cursor.fetchone()[0]
                 
-                # Total returns in period
-                cursor.execute("SELECT COUNT(*) FROM borrow_records WHERE return_date >= ? AND return_date IS NOT NULL", (start_date,))
+                # Total returns in period (exclude teachers)
+                cursor.execute("SELECT COUNT(*) FROM borrow_records br JOIN students s ON br.enrollment_no = s.enrollment_no WHERE br.return_date >= ? AND br.return_date IS NOT NULL AND COALESCE(s.year, '') != 'Teacher'", (start_date,))
                 total_returns = cursor.fetchone()[0]
                 
-                # Currently overdue
+                # Currently overdue (exclude teachers)
                 today = datetime.now().strftime('%Y-%m-%d')
-                cursor.execute("SELECT COUNT(*) FROM borrow_records WHERE status = 'borrowed' AND due_date < ?", (today,))
+                cursor.execute("SELECT COUNT(*) FROM borrow_records br JOIN students s ON br.enrollment_no = s.enrollment_no WHERE br.status = 'borrowed' AND br.due_date < ? AND COALESCE(s.year, '') != 'Teacher'", (today,))
                 overdue_count = cursor.fetchone()[0]
                 
-                # Active students (who borrowed in period)
-                cursor.execute("SELECT COUNT(DISTINCT enrollment_no) FROM borrow_records WHERE borrow_date >= ?", (start_date,))
+                # Active students (who borrowed in period, exclude teachers)
+                cursor.execute("SELECT COUNT(DISTINCT br.enrollment_no) FROM borrow_records br JOIN students s ON br.enrollment_no = s.enrollment_no WHERE br.borrow_date >= ? AND COALESCE(s.year, '') != 'Teacher'", (start_date,))
                 active_students = cursor.fetchone()[0]
                 
-                # Total fines collected (approximation)
+                # Total fines collected (approximation, exclude teachers)
                 # Calculate fines in Python to be DB-agnostic (avoid julianday vs EXTRACT differences)
                 cursor.execute("""
-                    SELECT return_date, due_date 
-                    FROM borrow_records 
-                    WHERE return_date > due_date AND return_date IS NOT NULL AND return_date >= ?
+                    SELECT br.return_date, br.due_date 
+                    FROM borrow_records br
+                    JOIN students s ON br.enrollment_no = s.enrollment_no
+                    WHERE br.return_date > br.due_date AND br.return_date IS NOT NULL AND br.return_date >= ? AND COALESCE(s.year, '') != 'Teacher'
                 """, (start_date,))
                 fines_raw = cursor.fetchall()
                 conn.close()
@@ -18337,6 +18554,7 @@ Note: This is an automated email. Please find the attached formal overdue letter
                 FROM students s
                 LEFT JOIN borrow_records br ON s.enrollment_no = br.enrollment_no 
                     AND br.borrow_date >= ?
+                WHERE COALESCE(s.year, '') != 'Teacher'
                 GROUP BY s.year
                 HAVING COUNT(br.id) > 0
                 ORDER BY borrow_count DESC
@@ -18359,7 +18577,7 @@ Note: This is an automated email. Please find the attached formal overdue letter
             cursor.execute(
                 "SELECT s.department, COUNT(br.id) as borrow_count FROM students s "
                 "JOIN borrow_records br ON s.enrollment_no = br.enrollment_no "
-                "WHERE br.borrow_date >= ? AND s.department IS NOT NULL AND s.department != '' "
+                "WHERE br.borrow_date >= ? AND s.department IS NOT NULL AND s.department != '' AND COALESCE(s.year, '') != 'Teacher' "
                 "GROUP BY s.department ORDER BY borrow_count DESC", (start_date,))
             branch_data = cursor.fetchall()
             for i, (branch, count) in enumerate(branch_data):
@@ -18379,7 +18597,7 @@ Note: This is an automated email. Please find the attached formal overdue letter
             cursor.execute(
                 "SELECT s.department, COUNT(br.id) as overdue_count FROM students s "
                 "JOIN borrow_records br ON s.enrollment_no = br.enrollment_no "
-                "WHERE br.status = 'borrowed' AND br.due_date < ? AND s.department IS NOT NULL AND s.department != '' "
+                "WHERE br.status = 'borrowed' AND br.due_date < ? AND s.department IS NOT NULL AND s.department != '' AND COALESCE(s.year, '') != 'Teacher' "
                 "GROUP BY s.department ORDER BY overdue_count DESC", (today,))
             branch_overdue_data = cursor.fetchall()
             for i, (branch, count) in enumerate(branch_overdue_data):
@@ -18491,17 +18709,17 @@ Note: This is an automated email. Please find the attached formal overdue letter
             # Summary statistics
             doc.add_heading('Summary Statistics', level=1)
             
-            cursor.execute("SELECT COUNT(*) FROM borrow_records WHERE borrow_date >= ?", (start_date,))
+            cursor.execute("SELECT COUNT(*) FROM borrow_records br JOIN students s ON br.enrollment_no = s.enrollment_no WHERE br.borrow_date >= ? AND COALESCE(s.year, '') != 'Teacher'", (start_date,))
             total_borrowings = cursor.fetchone()[0]
             
-            cursor.execute("SELECT COUNT(*) FROM borrow_records WHERE return_date >= ? AND return_date IS NOT NULL", (start_date,))
+            cursor.execute("SELECT COUNT(*) FROM borrow_records br JOIN students s ON br.enrollment_no = s.enrollment_no WHERE br.return_date >= ? AND br.return_date IS NOT NULL AND COALESCE(s.year, '') != 'Teacher'", (start_date,))
             total_returns = cursor.fetchone()[0]
             
             today = datetime.now().strftime('%Y-%m-%d')
-            cursor.execute("SELECT COUNT(*) FROM borrow_records WHERE status = 'borrowed' AND due_date < ?", (today,))
+            cursor.execute("SELECT COUNT(*) FROM borrow_records br JOIN students s ON br.enrollment_no = s.enrollment_no WHERE br.status = 'borrowed' AND br.due_date < ? AND COALESCE(s.year, '') != 'Teacher'", (today,))
             overdue_count = cursor.fetchone()[0]
             
-            cursor.execute("SELECT COUNT(DISTINCT enrollment_no) FROM borrow_records WHERE borrow_date >= ?", (start_date,))
+            cursor.execute("SELECT COUNT(DISTINCT br.enrollment_no) FROM borrow_records br JOIN students s ON br.enrollment_no = s.enrollment_no WHERE br.borrow_date >= ? AND COALESCE(s.year, '') != 'Teacher'", (start_date,))
             active_students = cursor.fetchone()[0]
             
             stats_table = doc.add_table(rows=5, cols=2)
@@ -18529,6 +18747,7 @@ Note: This is an automated email. Please find the attached formal overdue letter
                 FROM students s
                 LEFT JOIN borrow_records br ON s.enrollment_no = br.enrollment_no 
                     AND br.borrow_date >= ?
+                WHERE COALESCE(s.year, '') != 'Teacher'
                 GROUP BY s.year
                 HAVING COUNT(br.id) > 0
                 ORDER BY borrow_count DESC
@@ -18554,7 +18773,7 @@ Note: This is an automated email. Please find the attached formal overdue letter
             cursor.execute(
                 "SELECT s.department, COUNT(br.id) as borrow_count FROM students s "
                 "JOIN borrow_records br ON s.enrollment_no = br.enrollment_no "
-                "WHERE br.borrow_date >= ? AND s.department IS NOT NULL AND s.department != '' "
+                "WHERE br.borrow_date >= ? AND s.department IS NOT NULL AND s.department != '' AND COALESCE(s.year, '') != 'Teacher' "
                 "GROUP BY s.department ORDER BY borrow_count DESC", (start_date,))
             branch_activity = cursor.fetchall()
             
@@ -18576,7 +18795,7 @@ Note: This is an automated email. Please find the attached formal overdue letter
             cursor.execute(
                 "SELECT s.department, COUNT(br.id) as overdue_count FROM students s "
                 "JOIN borrow_records br ON s.enrollment_no = br.enrollment_no "
-                "WHERE br.status = 'borrowed' AND br.due_date < ? AND s.department IS NOT NULL AND s.department != '' "
+                "WHERE br.status = 'borrowed' AND br.due_date < ? AND s.department IS NOT NULL AND s.department != '' AND COALESCE(s.year, '') != 'Teacher' "
                 "GROUP BY s.department ORDER BY overdue_count DESC", (today,))
             branch_overdue = cursor.fetchall()
             
